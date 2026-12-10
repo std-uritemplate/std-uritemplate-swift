@@ -19,7 +19,7 @@ public class StdUriTemplate {
         case AMP
     }
     
-    private static func validateLiteral(_ c: Character, _ col: Int) throws {
+    private static func validateLiteral(_ c: Unicode.Scalar, _ col: Int) throws {
         switch c {
             case "+", "#", "/", ";", "?", "&", " ", "!", "=", "$", "|", "*", ":", "~", "-":
                 throw NSError(domain: "IllegalArgumentException", code: col, userInfo: [NSLocalizedDescriptionKey: "Illegal character identified in the token at col: \(col)"])
@@ -45,7 +45,7 @@ public class StdUriTemplate {
         }
     }
     
-    private static func getOperator(_ c: Character, _ token: inout String, _ col: Int) throws -> Operator {
+    private static func getOperator(_ c: Unicode.Scalar, _ token: inout String, _ col: Int) throws -> Operator {
         switch c {
             case "+": return .PLUS
             case "#": return .HASH
@@ -56,7 +56,7 @@ public class StdUriTemplate {
             case "&": return .AMP
             default:
                 try validateLiteral(c, col)
-                token.append(c)
+                token.unicodeScalars.append(c)
                 return .NO_OP
         }
     }
@@ -70,7 +70,7 @@ public class StdUriTemplate {
         var maxCharBuffer: String?
         var firstToken = true
         
-        for (i, character) in str.enumerated() {
+        for (i, character) in str.unicodeScalars.enumerated() {
             switch character {
                 case "{":
                     token = String()
@@ -112,8 +112,8 @@ public class StdUriTemplate {
                         if op == nil {
                             op = try getOperator(character, &token!, i)
                         } else if let _ = maxCharBuffer {
-                            if character.isNumber {
-                                maxCharBuffer!.append(character)
+                            if ("0"..."9").contains(character) {
+                                maxCharBuffer!.unicodeScalars.append(character)
                             } else {
                                 throw NSError(domain: "IllegalArgumentException", code: i, userInfo: [NSLocalizedDescriptionKey: "Illegal character identified in the token at col: \(i)"])
                             }
@@ -124,14 +124,14 @@ public class StdUriTemplate {
                                 composite = true
                             } else {
                                 try validateLiteral(character, i)
-                                token!.append(character)
+                                token!.unicodeScalars.append(character)
                             }
                         }
                     } else {
-                        if character.unicodeScalars.contains(where: { $0.value > 0x7F }) {
+                        if character.value > 0x7F {
                             String(character).utf8.forEach { result.append(String(format: "%%%02X", $0)) }
                         } else {
-                            result.append(character)
+                            result.unicodeScalars.append(character)
                         }
                     }
             }
@@ -179,27 +179,27 @@ public class StdUriTemplate {
         }
     }
     
-    private static func addValue(_ op: Operator, _ token: String, _ value: Any, _ result: inout String, _ maxChar: Int) {
+    private static func addValue(_ op: Operator, _ token: String, _ value: Any, _ result: inout String, _ maxChar: Int) throws {
         switch op {
             case .PLUS, .HASH:
-                addExpandedValue("", value, &result, maxChar, replaceReserved: false)
+                try addExpandedValue("", value, &result, maxChar, replaceReserved: false)
             case .QUESTION_MARK, .AMP:
                 result.append(token + "=")
-                addExpandedValue("", value, &result, maxChar, replaceReserved: true)
+                try addExpandedValue("", value, &result, maxChar, replaceReserved: true)
             case .SEMICOLON:
                 result.append(token)
-                addExpandedValue("=", value, &result, maxChar, replaceReserved: true)
+                try addExpandedValue("=", value, &result, maxChar, replaceReserved: true)
             case .DOT, .SLASH, .NO_OP:
-                addExpandedValue("", value, &result, maxChar, replaceReserved: true)
+                try addExpandedValue("", value, &result, maxChar, replaceReserved: true)
         }
     }
     
-    private static func addValueElement(_ op: Operator, _ token: String, _ value: Any, _ result: inout String, _ maxChar: Int) {
+    private static func addValueElement(_ op: Operator, _ token: String, _ value: Any, _ result: inout String, _ maxChar: Int) throws {
         switch op {
             case .PLUS, .HASH:
-                addExpandedValue("", value, &result, maxChar, replaceReserved: false)
+                try addExpandedValue("", value, &result, maxChar, replaceReserved: false)
             case .QUESTION_MARK, .AMP, .SEMICOLON, .DOT, .SLASH, .NO_OP:
-                addExpandedValue("", value, &result, maxChar, replaceReserved: true)
+                try addExpandedValue("", value, &result, maxChar, replaceReserved: true)
         }
     }
 
@@ -213,31 +213,20 @@ public class StdUriTemplate {
       return upperAlpha.union(lowerAlpha).union(digits).union(unreservedSymbols)
     }()
 
-    private static func isSurrogate(_ cp: Character) -> Bool {
-        let utf16CodeUnit = cp.utf16.first!
-        return 0xD800 <= utf16CodeUnit && utf16CodeUnit <= 0xDBFF
-    }
-
-    private static func isIprivate(_ cp: Character) -> Bool {
-        return 0xE000 <= cp.utf16.first! && cp.utf16.first! <= 0xF8FF
-    }
-
-    private static func isUcschar(_ cp: Character) -> Bool {
-        guard let codePoint = cp.unicodeScalars.first?.value else {
-            return false
+    private static func isReserved(_ c: Unicode.Scalar) -> Bool {
+        switch c {
+            case ":", "/", "?", "#", "[", "]", "@", "!", "$", "&", "'", "(", ")", "*", "+", ",", ";", "=":
+                return true
+            default:
+                return false
         }
-
-        return (0xA0 <= codePoint && codePoint <= 0xD7FF) ||
-            (0xF900 <= codePoint && codePoint <= 0xFDCF) ||
-            (0xFDF0 <= codePoint && codePoint <= 0xFFEF)
     }
     
-    private static func addExpandedValue(_ prefixStr: String, _ value: Any, _ result: inout String, _ maxChar: Int, replaceReserved: Bool) {
-        let stringValue = convertNativeTypes(value)
+    private static func addExpandedValue(_ prefixStr: String, _ value: Any, _ result: inout String, _ maxChar: Int, replaceReserved: Bool) throws {
+        let stringValue = try convertNativeTypes(value)
         let scalars = Array(stringValue.unicodeScalars)
         let max = (maxChar != -1) ? min(maxChar, scalars.count) : scalars.count
         result.reserveCapacity(max * 2)
-        var reservedBuffer: String?
 
         if max > 0 && !prefixStr.isEmpty {
             result.append(prefixStr)
@@ -245,31 +234,14 @@ public class StdUriTemplate {
 
         for scalarIdx in 0..<max {
             let character = Character(scalars[scalarIdx])
-            if character == "%" && !replaceReserved {
-                reservedBuffer = String()
-            }
 
             var toAppend = String(character)
-            if isSurrogate(character) || replaceReserved || isUcschar(character) || isIprivate(character) {
+            if replaceReserved || !isReserved(scalars[scalarIdx]) {
                 toAppend = toAppend.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
             }
-            if let _ = reservedBuffer {
-                reservedBuffer!.append(toAppend)
-                
-                if reservedBuffer!.count == 3 {
-                    var isEncoded = false
-                    if let decoded = reservedBuffer!.removingPercentEncoding {
-                        isEncoded = (decoded != reservedBuffer!)
-                    }
-                    
-                    if isEncoded {
-                        result.append(reservedBuffer!)
-                    } else {
-                        result.append("%25")
-                        result.append(String(reservedBuffer![reservedBuffer!.index(after: reservedBuffer!.startIndex)...]))
-                    }
-                    reservedBuffer = nil
-                }
+            if character == "%" && !replaceReserved && scalarIdx + 2 < max && scalars[scalarIdx + 1].properties.isASCIIHexDigit && scalars[scalarIdx + 2].properties.isASCIIHexDigit {
+                // the hex digits that follow are unreserved and get copied raw
+                result.append("%")
             } else {
                 if character == " " {
                     result.append("%20")
@@ -280,11 +252,6 @@ public class StdUriTemplate {
                 }
             }
         }
-        
-        if let reservedBuffer = reservedBuffer {
-            result.append("%25")
-            result.append((reservedBuffer as NSString).substring(from: 1))
-        }
     }
     
     private static func isList(_ value: Any) -> Bool {
@@ -292,7 +259,7 @@ public class StdUriTemplate {
     }
     
     private static func isMap(_ value: Any) -> Bool {
-        return value is Dictionary<AnyHashable,Any>
+        return value is [String: Any]
     }
     
     private enum SubstitutionType {
@@ -336,8 +303,8 @@ public class StdUriTemplate {
         switch substType {
             case .EMPTY: return true
             case .STRING: return false
-            case .LIST: return (value as! [Any]).isEmpty
-            case .MAP: return (value as! [String: Any]).isEmpty
+            case .LIST: return (value as! [Any]).allSatisfy { isNil($0) }
+            case .MAP: return (value as! [String: Any]).values.allSatisfy { isNil($0) }
         }
     }
 
@@ -359,7 +326,7 @@ public class StdUriTemplate {
         return type(of: value) == type(of: NSNumber(booleanLiteral: true))
     }
 
-    private static func convertNativeTypes(_ value: Any) -> String {
+    private static func convertNativeTypes(_ value: Any) throws -> String {
         if let stringValue = value as? String {
             return stringValue
         } else if let nsNumberValue = value as? NSNumber, isBool(nsNumberValue), let boolValue = value as? Bool {
@@ -373,18 +340,18 @@ public class StdUriTemplate {
         } else if let doubleValue = value as? Double {
             return String(doubleValue)
         } else {
-            fatalError("Illegal class passed as substitution, found: \(value)")
+            throw NSError(domain: "IllegalArgumentException", code: 0, userInfo: [NSLocalizedDescriptionKey: "Illegal class passed as substitution, found: \(value)"])
         }
     }
     
     private static func checkVarname(_ token: String, _ col: Int) throws {
-        if token.hasPrefix(".") || token.hasSuffix(".") {
+        let chars = Array(token.unicodeScalars)
+        if chars.first == "." || chars.last == "." {
             throw NSError(domain: "IllegalArgumentException", code: col, userInfo: [NSLocalizedDescriptionKey: "Invalid variable name at col: \(col)"])
         }
-        if token.contains("..") {
+        if zip(chars, chars.dropFirst()).contains(where: { $0 == "." && $1 == "." }) {
             throw NSError(domain: "IllegalArgumentException", code: col, userInfo: [NSLocalizedDescriptionKey: "Invalid variable name at col: \(col)"])
         }
-        let chars = Array(token)
         for (i, c) in chars.enumerated() {
             if c == "%" {
                 if i + 2 >= chars.count {
@@ -392,7 +359,7 @@ public class StdUriTemplate {
                 }
                 let h1 = chars[i + 1]
                 let h2 = chars[i + 2]
-                if !h1.isHexDigit || !h2.isHexDigit {
+                if !h1.properties.isASCIIHexDigit || !h2.properties.isASCIIHexDigit {
                     throw NSError(domain: "IllegalArgumentException", code: col, userInfo: [NSLocalizedDescriptionKey: "Invalid variable name at col: \(col)"])
                 }
             }
@@ -421,9 +388,9 @@ public class StdUriTemplate {
             case .EMPTY:
                 break
             case .STRING:
-                addStringValue(op ?? .NO_OP, token, value!, &result, maxChar)
+                try addStringValue(op ?? .NO_OP, token, value!, &result, maxChar)
             case .LIST:
-                addListValue(op ?? .NO_OP, token, value as! [Any], &result, maxChar, composite)
+                try addListValue(op ?? .NO_OP, token, value as! [Any], &result, maxChar, composite)
             case .MAP:
                 try addMapValue(op ?? .NO_OP, token, value as! [String: Any], &result, maxChar, composite)
         }
@@ -431,23 +398,26 @@ public class StdUriTemplate {
         return true
     }
     
-    private static func addStringValue(_ op: Operator, _ token: String, _ value: Any, _ result: inout String, _ maxChar: Int) {
-        addValue(op, token, value, &result, maxChar)
+    private static func addStringValue(_ op: Operator, _ token: String, _ value: Any, _ result: inout String, _ maxChar: Int) throws {
+        try addValue(op, token, value, &result, maxChar)
     }
     
-    private static func addListValue(_ op: Operator, _ token: String, _ value: [Any], _ result: inout String, _ maxChar: Int, _ composite: Bool) {
+    private static func addListValue(_ op: Operator, _ token: String, _ value: [Any], _ result: inout String, _ maxChar: Int, _ composite: Bool) throws {
         var first = true
         for v in value {
+            if isNil(v) {
+                continue
+            }
             if first {
-                addValue(op, token, v, &result, maxChar)
+                try addValue(op, token, v, &result, maxChar)
                 first = false
             } else {
                 if composite {
                     addSeparator(op, &result)
-                    addValue(op, token, v, &result, maxChar)
+                    try addValue(op, token, v, &result, maxChar)
                 } else {
                     result.append(",")
-                    addValueElement(op, token, v, &result, maxChar)
+                    try addValueElement(op, token, v, &result, maxChar)
                 }
             }
         }
@@ -460,23 +430,28 @@ public class StdUriTemplate {
         }
         // workaround to make Map ordering not random
         // https://github.com/uri-templates/uritemplate-test/pull/58#issuecomment-1640029982
-        for (k, v) in value.sorted( by: { $0.0 < $1.0 }) {
+        for (k, v) in value.sorted( by: { $0.0.unicodeScalars.lexicographicallyPrecedes($1.0.unicodeScalars) }) {
+            if isNil(v) {
+                continue
+            }
             if composite {
                 if !first {
                     addSeparator(op, &result)
                 }
-                addValueElement(op, token, k, &result, maxChar)
-                result.append("=")
+                try addValueElement(op, token, k, &result, maxChar)
+                if try op != .SEMICOLON || !convertNativeTypes(v).isEmpty {
+                    result.append("=")
+                }
             } else {
                 if first {
-                    addValue(op, token, k, &result, maxChar)
+                    try addValue(op, token, k, &result, maxChar)
                 } else {
                     result.append(",")
-                    addValueElement(op, token, k, &result, maxChar)
+                    try addValueElement(op, token, k, &result, maxChar)
                 }
                 result.append(",")
             }
-            addValueElement(op, token, v, &result, maxChar)
+            try addValueElement(op, token, v, &result, maxChar)
             first = false
         }
     }
